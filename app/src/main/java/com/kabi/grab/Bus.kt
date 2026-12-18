@@ -10,11 +10,14 @@ object Bus {
     const val DONE = 2
     const val ERROR = 3
     const val UPDATING = 4
+    const val NEEDS_WEBVIEW = 5 // yt-dlp does not know this page; offer the WebView finder
 
     data class Status(
         val state: Int = IDLE,
         val progress: Float = -1f,
-        val text: String = ""
+        val text: String = "",
+        val pageUrl: String? = null,
+        val mode: Int = 720
     )
 
     @Volatile

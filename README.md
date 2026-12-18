@@ -33,3 +33,10 @@ Each build is signed with a fresh key, so uninstall the old Grab before installi
 - Works with public videos on 1000+ sites. No DRM (Netflix, Prime, etc.), no login-only content.
 - YouTube changes often; the engine update usually fixes breakage.
 - Only download content you have the right to download.
+
+## v1.1 changes
+
+- Quality: 360p / 720p / 1080p / Audio only. Formats are chosen from yt-dlp's real format list (short side <= limit); there is no unrestricted fallback.
+- After every download the file itself is inspected (ffprobe, falling back to MediaMetadataRetriever). The completion text shows the real resolution. A file above the limit is discarded, never saved.
+- Unknown websites: if yt-dlp says "Unsupported URL", an "Open page and find video" button opens a locked-down WebView that lists HLS/DASH/MP4 sources the page loads. No JavaScript bridge.
+- DRM (Widevine/PlayReady/FairPlay, encrypted DASH/HLS) is detected and reported. Grab never tries to bypass it.

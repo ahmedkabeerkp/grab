@@ -28,6 +28,9 @@ class MainActivity : Activity() {
     private lateinit var downloadBtn: Button
     private lateinit var cancelBtn: Button
     private lateinit var updateBtn: Button
+    private lateinit var findBtn: Button
+    private var findUrl: String? = null
+    private var findMode = 720
     private lateinit var bar: ProgressBar
     private lateinit var status: TextView
 
@@ -74,14 +77,20 @@ class MainActivity : Activity() {
         val r720 = RadioButton(this)
         r720.text = "720p"
         r720.id = 720
+        val r1080 = RadioButton(this)
+        r1080.text = "1080p"
+        r1080.id = 1080
         val rAudio = RadioButton(this)
         rAudio.text = "Audio only"
         rAudio.id = 1
         quality.addView(r360)
         quality.addView(r720)
+        quality.addView(r1080)
         quality.addView(rAudio)
         quality.check(720)
         root.addView(quality, lp(12))
+
+        for (i in 0 until quality.childCount) (quality.getChildAt(i) as RadioButton).textSize = 14f
 
         downloadBtn = Button(this)
         downloadBtn.text = "Download"
@@ -104,6 +113,21 @@ class MainActivity : Activity() {
         status.setTextIsSelectable(true)
         status.text = "Files are saved in Downloads/Grab."
         root.addView(status, lp(8))
+
+        findBtn = Button(this)
+        findBtn.text = "Open page and find video"
+        findBtn.visibility = View.GONE
+        findBtn.setOnClickListener {
+            val u = findUrl
+            if (u != null) {
+                startActivity(
+                    Intent(this, SniffActivity::class.java)
+                        .putExtra(SniffActivity.EXTRA_PAGE, u)
+                        .putExtra(SniffActivity.EXTRA_MODE, findMode)
+                )
+            }
+        }
+        root.addView(findBtn, lp(8))
 
         updateBtn = Button(this)
         updateBtn.text = "Update engine"
@@ -174,14 +198,11 @@ class MainActivity : Activity() {
         val mode = when (quality.checkedRadioButtonId) {
             360 -> 360
             720 -> 720
+            1080 -> 1080
             else -> 0
         }
         try {
-            val i = Intent(this, DownloadService::class.java)
-                .setAction(DownloadService.ACTION_START)
-                .putExtra(DownloadService.EXTRA_URL, url)
-                .putExtra(DownloadService.EXTRA_MODE, mode)
-            startForegroundService(i)
+            DownloadService.start(this, url, mode)
             Bus.post(Bus.Status(Bus.RUNNING, -1f, "Starting…"))
         } catch (e: Exception) {
             status.text = "Couldn't start the download: ${e.message}"
@@ -222,5 +243,12 @@ class MainActivity : Activity() {
         bar.isIndeterminate = busy && s.progress < 0f
         if (s.progress >= 0f) bar.progress = s.progress.toInt()
         if (s.text.isNotEmpty()) status.text = s.text
+        if (s.state == Bus.NEEDS_WEBVIEW) {
+            findUrl = s.pageUrl
+            findMode = s.mode
+            findBtn.visibility = View.VISIBLE
+        } else if (s.state == Bus.RUNNING) {
+            findBtn.visibility = View.GONE
+        }
     }
 }

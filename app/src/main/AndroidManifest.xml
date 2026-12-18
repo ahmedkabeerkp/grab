@@ -33,6 +33,12 @@
             </intent-filter>
         </activity>
 
+        <!-- WebView finder for pages yt-dlp does not recognise. Not reachable from other apps. -->
+        <activity
+            android:name=".SniffActivity"
+            android:exported="false"
+            android:configChanges="orientation|screenSize|keyboardHidden" />
+
         <service
             android:name=".DownloadService"
             android:exported="false"
