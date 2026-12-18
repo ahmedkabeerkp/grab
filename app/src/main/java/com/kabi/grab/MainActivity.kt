@@ -5,117 +5,166 @@ import android.app.Activity
 import android.content.ClipboardManager
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.res.ColorStateList
 import android.graphics.Typeface
 import android.os.Build
 import android.os.Bundle
 import android.text.InputType
+import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ProgressBar
-import android.widget.RadioButton
-import android.widget.RadioGroup
 import android.widget.ScrollView
 import android.widget.TextView
 import com.yausername.youtubedl_android.YoutubeDL
 
 class MainActivity : Activity() {
 
+    private lateinit var p: Palette
     private lateinit var urlInput: EditText
-    private lateinit var quality: RadioGroup
     private lateinit var downloadBtn: Button
     private lateinit var cancelBtn: Button
-    private lateinit var updateBtn: Button
     private lateinit var findBtn: Button
-    private var findUrl: String? = null
-    private var findMode = 720
+    private lateinit var playBtn: Button
+    private lateinit var updateBtn: TextView
     private lateinit var bar: ProgressBar
     private lateinit var status: TextView
+    private val chips = LinkedHashMap<Int, TextView>()
 
-    private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
+    private var mode = 720
+    private var findUrl: String? = null
+    private var findMode = 720
+    private var playPath: String? = null
+
+    private fun dp(v: Int): Int = Ui.dp(this, v)
 
     private fun lp(top: Int = 12): LinearLayout.LayoutParams {
-        val p = LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT,
-            ViewGroup.LayoutParams.WRAP_CONTENT
-        )
-        p.topMargin = dp(top)
-        return p
+        val l = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        l.topMargin = dp(top)
+        return l
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        p = Ui.palette(this)
+        mode = Ui.lastMode(this)
 
         val root = LinearLayout(this)
         root.orientation = LinearLayout.VERTICAL
-        root.setPadding(dp(20), dp(20), dp(20), dp(20))
+        root.setPadding(dp(20), dp(12), dp(20), dp(28))
 
+        // ---- one header: name on the left, library + day/night on the right
+        val header = LinearLayout(this)
+        header.orientation = LinearLayout.HORIZONTAL
+        header.gravity = Gravity.CENTER_VERTICAL
         val title = TextView(this)
         title.text = "Grab"
-        title.textSize = 28f
+        title.textSize = 32f
         title.typeface = Typeface.DEFAULT_BOLD
-        root.addView(title, lp(0))
+        title.setTextColor(p.text)
+        header.addView(title, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        val libBtn = Ui.iconButton(this, R.drawable.ic_library, p.text, "Library")
+        libBtn.setOnClickListener { startActivity(Intent(this, LibraryActivity::class.java)) }
+        header.addView(libBtn, LinearLayout.LayoutParams(dp(44), dp(44)))
+        val themeBtn = Ui.iconButton(
+            this, if (p.dark) R.drawable.ic_sun else R.drawable.ic_moon, p.text,
+            if (p.dark) "Switch to day mode" else "Switch to night mode"
+        )
+        themeBtn.setOnClickListener {
+            Ui.toggleTheme(this)
+            recreate()
+        }
+        header.addView(themeBtn, LinearLayout.LayoutParams(dp(44), dp(44)))
+        root.addView(header, lp(0))
+
+        // ---- main card
+        val card = LinearLayout(this)
+        card.orientation = LinearLayout.VERTICAL
+        card.setPadding(dp(16), dp(16), dp(16), dp(16))
+        card.background = Ui.round(this, p.surface, 24)
+        root.addView(card, lp(16))
 
         urlInput = EditText(this)
         urlInput.hint = "Paste a video link"
+        urlInput.setHintTextColor(p.muted)
+        urlInput.setTextColor(p.text)
+        urlInput.textSize = 16f
         urlInput.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
+        urlInput.setSingleLine(true)
         urlInput.importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
-        root.addView(urlInput, lp(16))
+        urlInput.setPadding(dp(14), dp(14), dp(14), dp(14))
+        urlInput.background = Ui.round(this, p.surfaceHigh, 14)
+        card.addView(urlInput, lp(0))
+        savedInstanceState?.getString("url")?.let { urlInput.setText(it) }
 
-        val pasteBtn = Button(this)
-        pasteBtn.text = "Paste from clipboard"
+        val pasteBtn = Ui.button(this, "Paste from clipboard", p.surfaceHigh, p.text, 14, 46)
         pasteBtn.setOnClickListener { pasteFromClipboard() }
-        root.addView(pasteBtn, lp(4))
+        card.addView(pasteBtn, lp(10))
 
-        quality = RadioGroup(this)
-        quality.orientation = RadioGroup.HORIZONTAL
-        val r360 = RadioButton(this)
-        r360.text = "360p"
-        r360.id = 360
-        val r720 = RadioButton(this)
-        r720.text = "720p"
-        r720.id = 720
-        val r1080 = RadioButton(this)
-        r1080.text = "1080p"
-        r1080.id = 1080
-        val rAudio = RadioButton(this)
-        rAudio.text = "Audio only"
-        rAudio.id = 1
-        quality.addView(r360)
-        quality.addView(r720)
-        quality.addView(r1080)
-        quality.addView(rAudio)
-        quality.check(720)
-        root.addView(quality, lp(12))
+        val qLabel = TextView(this)
+        qLabel.text = "Quality"
+        qLabel.textSize = 13f
+        qLabel.setTextColor(p.muted)
+        card.addView(qLabel, lp(18))
 
-        for (i in 0 until quality.childCount) (quality.getChildAt(i) as RadioButton).textSize = 14f
+        val row = LinearLayout(this)
+        row.orientation = LinearLayout.HORIZONTAL
+        val modes = listOf(360 to "360p", 720 to "720p", 1080 to "1080p", 0 to "Audio only")
+        for ((i, pair) in modes.withIndex()) {
+            val chip = TextView(this)
+            chip.text = pair.second
+            chip.gravity = Gravity.CENTER
+            chip.textSize = 14f
+            chip.typeface = Ui.medium()
+            chip.maxLines = 1
+            chip.setOnClickListener { select(pair.first) }
+            val cl = LinearLayout.LayoutParams(0, dp(44), if (pair.first == 0) 1.5f else 1f)
+            cl.marginEnd = if (i == modes.size - 1) 0 else dp(8)
+            row.addView(chip, cl)
+            chips[pair.first] = chip
+        }
+        card.addView(row, lp(8))
+        select(mode)
 
-        downloadBtn = Button(this)
-        downloadBtn.text = "Download"
+        downloadBtn = Ui.button(this, "Download", p.accent, p.onAccent)
         downloadBtn.setOnClickListener { startDownload() }
-        root.addView(downloadBtn, lp(12))
+        card.addView(downloadBtn, lp(18))
 
-        cancelBtn = Button(this)
-        cancelBtn.text = "Cancel"
+        cancelBtn = Ui.button(this, "Cancel", p.surfaceHigh, p.danger, 16, 46)
         cancelBtn.visibility = View.GONE
         cancelBtn.setOnClickListener { cancelDownload() }
-        root.addView(cancelBtn, lp(4))
+        card.addView(cancelBtn, lp(8))
 
         bar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal)
         bar.max = 100
-        bar.visibility = View.INVISIBLE
-        root.addView(bar, lp(16))
+        bar.progressTintList = ColorStateList.valueOf(p.accent)
+        bar.progressBackgroundTintList = ColorStateList.valueOf(p.surfaceHigh)
+        bar.indeterminateTintList = ColorStateList.valueOf(p.accent)
+        bar.visibility = View.GONE
+        card.addView(bar, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(6)).also { it.topMargin = dp(16) })
 
         status = TextView(this)
-        status.textSize = 16f
+        status.textSize = 15f
+        status.setLineSpacing(0f, 1.15f)
+        status.setTextColor(p.muted)
         status.setTextIsSelectable(true)
-        status.text = "Files are saved in Downloads/Grab."
-        root.addView(status, lp(8))
+        status.text = "Downloads are kept inside Grab, private from Gallery and Files."
+        card.addView(status, lp(14))
 
-        findBtn = Button(this)
-        findBtn.text = "Open page and find video"
+        playBtn = Ui.button(this, "Play now", p.accent, p.onAccent, 14, 46)
+        playBtn.visibility = View.GONE
+        playBtn.setOnClickListener {
+            val path = playPath
+            if (path != null) {
+                startActivity(Intent(this, PlayerActivity::class.java).putExtra(PlayerActivity.EXTRA_PATH, path))
+            }
+        }
+        card.addView(playBtn, lp(12))
+
+        findBtn = Ui.button(this, "Open page and find video", p.accent, p.onAccent, 14, 46)
         findBtn.visibility = View.GONE
         findBtn.setOnClickListener {
             val u = findUrl
@@ -127,16 +176,23 @@ class MainActivity : Activity() {
                 )
             }
         }
-        root.addView(findBtn, lp(8))
+        card.addView(findBtn, lp(12))
 
-        updateBtn = Button(this)
+        updateBtn = TextView(this)
         updateBtn.text = "Update engine"
-        updateBtn.setOnClickListener { updateEngine() }
-        root.addView(updateBtn, lp(24))
+        updateBtn.textSize = 14f
+        updateBtn.typeface = Ui.medium()
+        updateBtn.gravity = Gravity.CENTER
+        updateBtn.setTextColor(p.accent)
+        updateBtn.setPadding(dp(12), dp(14), dp(12), dp(14))
+        updateBtn.setOnClickListener { if (updateBtn.isEnabled) updateEngine() }
+        root.addView(updateBtn, lp(12))
 
         val scroll = ScrollView(this)
+        scroll.isFillViewport = true
         scroll.addView(root)
         setContentView(scroll)
+        Ui.styleWindow(this)
 
         if (Build.VERSION.SDK_INT >= 33 &&
             checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
@@ -145,6 +201,11 @@ class MainActivity : Activity() {
         }
 
         handleIntent(intent)
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putString("url", urlInput.text.toString())
     }
 
     override fun onNewIntent(intent: Intent?) {
@@ -165,6 +226,16 @@ class MainActivity : Activity() {
     }
 
     // ---------------------------------------------------------------- actions
+
+    private fun select(m: Int) {
+        mode = m
+        Ui.saveMode(this, m)
+        for ((k, chip) in chips) {
+            val on = k == m
+            chip.background = Ui.round(this, if (on) p.accent else p.surfaceHigh, 12)
+            chip.setTextColor(if (on) p.onAccent else p.muted)
+        }
+    }
 
     private fun handleIntent(i: Intent?) {
         if (i == null) return
@@ -192,19 +263,15 @@ class MainActivity : Activity() {
     private fun startDownload() {
         val url = extractUrl(urlInput.text.toString())
         if (url == null) {
+            status.setTextColor(p.danger)
             status.text = "That doesn't look like a web link. It must start with http:// or https://"
             return
-        }
-        val mode = when (quality.checkedRadioButtonId) {
-            360 -> 360
-            720 -> 720
-            1080 -> 1080
-            else -> 0
         }
         try {
             DownloadService.start(this, url, mode)
             Bus.post(Bus.Status(Bus.RUNNING, -1f, "Starting…"))
         } catch (e: Exception) {
+            status.setTextColor(p.danger)
             status.text = "Couldn't start the download: ${e.message}"
         }
     }
@@ -236,18 +303,27 @@ class MainActivity : Activity() {
     private fun render(s: Bus.Status) {
         val downloading = s.state == Bus.RUNNING
         val busy = downloading || s.state == Bus.UPDATING
-        downloadBtn.isEnabled = !busy
-        updateBtn.isEnabled = !busy
+        Ui.setEnabled(downloadBtn, !busy)
+        Ui.setEnabled(updateBtn, !busy)
         cancelBtn.visibility = if (downloading) View.VISIBLE else View.GONE
-        bar.visibility = if (busy) View.VISIBLE else View.INVISIBLE
+        bar.visibility = if (busy) View.VISIBLE else View.GONE
         bar.isIndeterminate = busy && s.progress < 0f
         if (s.progress >= 0f) bar.progress = s.progress.toInt()
         if (s.text.isNotEmpty()) status.text = s.text
+        status.setTextColor(
+            when (s.state) {
+                Bus.ERROR -> p.danger
+                Bus.DONE -> p.success
+                else -> p.muted
+            }
+        )
+        playPath = if (s.state == Bus.DONE) s.path else null
+        playBtn.visibility = if (playPath != null) View.VISIBLE else View.GONE
         if (s.state == Bus.NEEDS_WEBVIEW) {
             findUrl = s.pageUrl
             findMode = s.mode
             findBtn.visibility = View.VISIBLE
-        } else if (s.state == Bus.RUNNING) {
+        } else {
             findBtn.visibility = View.GONE
         }
     }

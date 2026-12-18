@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- No action bar: the app draws its own single header. Colours are applied in code (Ui.kt). -->
+    <style name="Theme.Grab" parent="@android:style/Theme.DeviceDefault.DayNight">
+        <item name="android:windowActionBar">false</item>
+        <item name="android:windowNoTitle">true</item>
+        <item name="android:colorAccent">#7C5CFF</item>
+    </style>
+</resources>

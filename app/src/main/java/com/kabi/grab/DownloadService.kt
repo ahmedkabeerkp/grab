@@ -5,15 +5,11 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
-import android.content.ContentValues
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.graphics.drawable.Icon
-import android.os.Environment
 import android.os.IBinder
 import android.os.PowerManager
-import android.provider.MediaStore
-import android.webkit.MimeTypeMap
 import com.yausername.youtubedl_android.YoutubeDL
 import com.yausername.youtubedl_android.YoutubeDLRequest
 import java.io.File
@@ -30,14 +26,20 @@ class DownloadService : Service() {
         const val ACTION_CANCEL = "com.kabi.grab.CANCEL"
         const val EXTRA_URL = "url"
         const val EXTRA_MODE = "mode" // 360, 720, 1080, or 0 = audio only
-        const val EXTRA_REFERER = "referer" // set when the URL was found by the WebView finder
+        const val EXTRA_REFERER = "referer" // set when the URL came from the WebView finder
+        const val EXTRA_UA = "ua"
+        const val EXTRA_COOKIES = "cookies"
 
-        fun start(ctx: android.content.Context, url: String, mode: Int, referer: String? = null) {
+        fun start(ctx: android.content.Context, url: String, mode: Int, session: Session? = null) {
             val i = Intent(ctx, DownloadService::class.java)
                 .setAction(ACTION_START)
                 .putExtra(EXTRA_URL, url)
                 .putExtra(EXTRA_MODE, mode)
-            if (referer != null) i.putExtra(EXTRA_REFERER, referer)
+            if (session != null) {
+                session.referer?.let { i.putExtra(EXTRA_REFERER, it) }
+                session.ua?.let { i.putExtra(EXTRA_UA, it) }
+                session.cookies?.let { i.putExtra(EXTRA_COOKIES, it) }
+            }
             ctx.startForegroundService(i)
         }
 
@@ -92,6 +94,9 @@ class DownloadService : Service() {
                 val url = intent.getStringExtra(EXTRA_URL)
                 val mode = intent.getIntExtra(EXTRA_MODE, 720)
                 val referer = intent.getStringExtra(EXTRA_REFERER)
+                val ua = intent.getStringExtra(EXTRA_UA)
+                val cookies = intent.getStringExtra(EXTRA_COOKIES)
+                val session = if (referer != null || ua != null || cookies != null) Session(referer, ua, cookies) else null
                 if (running || url == null) {
                     if (!running) {
                         stopForeground(STOP_FOREGROUND_REMOVE)
@@ -100,7 +105,7 @@ class DownloadService : Service() {
                 } else {
                     running = true
                     cancelled = false
-                    Thread { runJob(url, mode, referer) }.start()
+                    Thread { runJob(url, mode, session) }.start()
                 }
             }
 
@@ -111,7 +116,7 @@ class DownloadService : Service() {
 
     // ---------------------------------------------------------------- job
 
-    private fun runJob(url: String, mode: Int, referer: String?) {
+    private fun runJob(url: String, mode: Int, session: Session?) {
         val dir = File(filesDir, "job-" + System.currentTimeMillis())
         val pm = getSystemService(PowerManager::class.java)
         val wl = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "grab:download")
@@ -126,15 +131,15 @@ class DownloadService : Service() {
 
             // 1) Ask yt-dlp what the page offers. If it does not know the site, offer the WebView finder.
             report("Reading video info…", -1)
-            var info = fetchInfo(url, referer)
-            if (info.err != null && !cancelled && !info.unsupported && !info.drm) {
+            var info = fetchInfo(url, session)
+            if (info.err != null && !cancelled && !info.unsupported && !info.drm && !info.blocked) {
                 report("Updating engine, then retrying…", -1)
                 try {
                     YoutubeDL.getInstance().updateYoutubeDL(applicationContext, YoutubeDL.UpdateChannel.STABLE)
                 } catch (e: Throwable) {
                     // keep going with the engine we have
                 }
-                info = fetchInfo(url, referer)
+                info = fetchInfo(url, session)
             }
             if (cancelled) {
                 finish(Bus.IDLE, "Cancelled", null)
@@ -143,11 +148,17 @@ class DownloadService : Service() {
             if (info.err != null) {
                 when {
                     info.drm -> finish(Bus.ERROR, FormatPicker.DRM_MESSAGE, "Protected video")
-                    info.unsupported && referer == null -> offerWebView(url, mode)
+                    (info.blocked || info.unsupported) && session == null -> offerWebView(url, mode, info.blocked)
+                    info.blocked -> finish(
+                        Bus.ERROR,
+                        "The site's bot check still blocks Grab's downloader, even with your browser session.\n" +
+                            "Grab can't get past it. (${info.err})",
+                        "Download failed"
+                    )
                     info.unsupported -> finish(
                         Bus.ERROR,
-                        "Grab found a video stream on that page, but the engine can't download it.\n" +
-                            "It may be protected or need a login. (${info.err})",
+                        "Grab still can't find a downloadable video on that page.\n" +
+                            "Press play in the finder and pick a video it lists instead. (${info.err})",
                         "Download failed"
                     )
                     else -> finish(Bus.ERROR, friendly(info.raw, info.err), "Download failed")
@@ -169,10 +180,10 @@ class DownloadService : Service() {
             pick as Pick.Ok
 
             // 3) fast mode (aria2c, 16 connections)  2) normal mode
-            var err: String? = attempt(url, mode, pick.selector, dir, Engine.hasAria, referer)
+            var err: String? = attempt(url, mode, pick.selector, dir, Engine.hasAria, session)
             if (err != null && !cancelled) {
                 clear(dir)
-                err = attempt(url, mode, pick.selector, dir, false, referer)
+                err = attempt(url, mode, pick.selector, dir, false, session)
             }
 
             if (cancelled) {
@@ -198,15 +209,17 @@ class DownloadService : Service() {
                 return
             }
 
-            report("Saving to Downloads…", -1)
-            val saved = saveToDownloads(file)
+            report("Adding to your library…", -1)
+            val saved = Library.adopt(this, file)
             if (saved == null) {
-                finish(Bus.ERROR, "Download finished but the file couldn't be saved.", "Download failed")
+                finish(Bus.ERROR, "Download finished but the file couldn't be stored.", "Download failed")
             } else {
                 finish(
                     Bus.DONE,
-                    "Saved: $saved\n${describe(mi, mode)}${pick.note?.let { "\n$it" } ?: ""}\nFolder: Downloads/Grab",
-                    "Saved to Downloads/Grab" + (if (mi != null && mi.hasVideo) " (${mi.size})" else "")
+                    "Added to your Grab library:\n${saved.nameWithoutExtension}\n" +
+                        "${describe(mi, mode)}${pick.note?.let { "\n$it" } ?: ""}",
+                    "Added to library" + (if (mi != null && mi.hasVideo) " (${mi.size})" else ""),
+                    saved.absolutePath
                 )
             }
         } catch (t: Throwable) {
@@ -218,6 +231,7 @@ class DownloadService : Service() {
                 // ignore
             }
             dir.deleteRecursively()
+            session?.cookies?.let { c -> File(c).takeIf { it.parentFile == cacheDir }?.delete() }
             running = false
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
@@ -231,12 +245,13 @@ class DownloadService : Service() {
         val err: String?,
         val raw: String = "",
         val unsupported: Boolean = false,
-        val drm: Boolean = false
+        val drm: Boolean = false,
+        val blocked: Boolean = false
     )
 
     private val noProgress: (Float, Long, String) -> Unit = { _, _, _ -> }
 
-    private fun fetchInfo(url: String, referer: String?): Fetch {
+    private fun fetchInfo(url: String, session: Session?): Fetch {
         val req = YoutubeDLRequest(url)
         req.addOption("-J")
         req.addOption("--no-playlist")
@@ -244,7 +259,7 @@ class DownloadService : Service() {
         req.addOption("--no-warnings")
         req.addOption("--socket-timeout", 20)
         req.addOption("--retries", 3)
-        if (referer != null) req.addOption("--referer", referer)
+        applySession(req, session)
         return try {
             val r = YoutubeDL.getInstance().execute(req, PROC_ID, false, noProgress)
             Fetch(r.out, null)
@@ -255,21 +270,31 @@ class DownloadService : Service() {
             Fetch(
                 null, errorLine(raw), raw,
                 unsupported = raw.contains("Unsupported URL", ignoreCase = true),
-                drm = raw.contains("DRM", ignoreCase = false)
+                drm = raw.contains("DRM", ignoreCase = false),
+                blocked = raw.contains("Cloudflare", ignoreCase = true) || raw.contains("anti-bot", ignoreCase = true)
             )
         }
     }
 
-    private fun offerWebView(url: String, mode: Int) {
-        Bus.post(
-            Bus.Status(
-                Bus.NEEDS_WEBVIEW, -1f,
-                "Grab's engine doesn't recognise this website.\n" +
-                    "It may still have a video you can download. Tap the button to open the page, " +
-                    "press play, and pick the video Grab finds.",
-                pageUrl = url, mode = mode
-            )
-        )
+    /** Shares the WebView's browser session with yt-dlp, and turns on impersonation when the engine has it. */
+    private fun applySession(req: YoutubeDLRequest, s: Session?) {
+        if (s?.referer != null) req.addOption("--referer", s.referer)
+        if (s?.ua != null) req.addOption("--user-agent", s.ua)
+        if (s?.cookies != null) req.addOption("--cookies", s.cookies)
+        if (Engine.canImpersonate) req.addOption("--extractor-args", "generic:impersonate")
+    }
+
+    private fun offerWebView(url: String, mode: Int, blocked: Boolean) {
+        val text = if (blocked) {
+            "This site shows a Cloudflare browser check, which Grab's downloader can't pass on its own.\n" +
+                "Tap the button, let the page load (finish the check if asked), then pick the video. " +
+                "Grab reuses that browser session."
+        } else {
+            "Grab's engine doesn't recognise this website.\n" +
+                "It may still have a video you can download. Tap the button to open the page, " +
+                "press play, and pick the video Grab finds."
+        }
+        Bus.post(Bus.Status(Bus.NEEDS_WEBVIEW, -1f, text, pageUrl = url, mode = mode))
     }
 
     /** Returns a problem description, or null if the file is acceptable. */
@@ -297,7 +322,7 @@ class DownloadService : Service() {
     }
 
     /** Returns null on success, or a short error message. */
-    private fun attempt(url: String, mode: Int, selector: String, dir: File, turbo: Boolean, referer: String?): String? {
+    private fun attempt(url: String, mode: Int, selector: String, dir: File, turbo: Boolean, session: Session?): String? {
         val req = YoutubeDLRequest(url)
         req.addOption("--no-playlist")
         req.addOption("--playlist-items", "1") // never pull a whole playlist by accident
@@ -310,7 +335,7 @@ class DownloadService : Service() {
         req.addOption("-N", 8) // parallel fragments for HLS/DASH
         // 70 characters keeps even non-Latin titles under the 255-byte filename limit.
         req.addOption("-o", dir.absolutePath + "/%(title).70s.%(ext)s")
-        if (referer != null) req.addOption("--referer", referer)
+        applySession(req, session)
 
         // The selector names exact format ids (or a capped filter). There is no unrestricted fallback.
         req.addOption("-f", selector)
@@ -376,30 +401,6 @@ class DownloadService : Service() {
             ?.maxByOrNull { it.length() }
     }
 
-    private fun saveToDownloads(file: File): String? {
-        val mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(file.extension.lowercase())
-            ?: "application/octet-stream"
-        val values = ContentValues()
-        values.put(MediaStore.Downloads.DISPLAY_NAME, file.name)
-        values.put(MediaStore.Downloads.MIME_TYPE, mime)
-        values.put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/Grab")
-        values.put(MediaStore.Downloads.IS_PENDING, 1)
-
-        val resolver = contentResolver
-        val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) ?: return null
-        try {
-            val out = resolver.openOutputStream(uri) ?: throw IllegalStateException("Cannot open Downloads")
-            out.use { o -> file.inputStream().use { i -> i.copyTo(o, 1 shl 20) } }
-            val done = ContentValues()
-            done.put(MediaStore.Downloads.IS_PENDING, 0)
-            resolver.update(uri, done, null, null)
-        } catch (e: Throwable) {
-            resolver.delete(uri, null, null)
-            throw e
-        }
-        return file.name
-    }
-
     // ---------------------------------------------------------------- UI / notifications
 
     private fun report(text: String, pct: Int) {
@@ -411,11 +412,13 @@ class DownloadService : Service() {
         }
     }
 
-    private fun finish(state: Int, screenText: String, notifText: String?) {
-        Bus.post(Bus.Status(state, if (state == Bus.DONE) 100f else -1f, screenText))
+    private fun finish(state: Int, screenText: String, notifText: String?, path: String? = null) {
+        Bus.post(Bus.Status(state, if (state == Bus.DONE) 100f else -1f, screenText, path = path))
         if (notifText != null) {
             val open = PendingIntent.getActivity(
-                this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE
+                this, 0,
+                Intent(this, if (state == Bus.DONE) LibraryActivity::class.java else MainActivity::class.java),
+                PendingIntent.FLAG_IMMUTABLE
             )
             val n = Notification.Builder(this, CHANNEL)
                 .setSmallIcon(android.R.drawable.stat_sys_download_done)
@@ -451,3 +454,6 @@ class DownloadService : Service() {
         return b.build()
     }
 }
+
+/** Browser session handed over from the WebView finder: referer, user agent and a short-lived cookie file. */
+class Session(val referer: String?, val ua: String?, val cookies: String?)

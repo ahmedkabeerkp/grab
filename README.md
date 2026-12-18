@@ -40,3 +40,11 @@ Each build is signed with a fresh key, so uninstall the old Grab before installi
 - After every download the file itself is inspected (ffprobe, falling back to MediaMetadataRetriever). The completion text shows the real resolution. A file above the limit is discarded, never saved.
 - Unknown websites: if yt-dlp says "Unsupported URL", an "Open page and find video" button opens a locked-down WebView that lists HLS/DASH/MP4 sources the page loads. No JavaScript bridge.
 - DRM (Widevine/PlayReady/FairPlay, encrypted DASH/HLS) is detected and reported. Grab never tries to bypass it.
+
+## v1.2 changes
+
+- Downloads now go to a private library inside Grab (app storage: uses phone space, invisible to Gallery/Files, removed on uninstall). Library screen with thumbnails; per-item "Save to Downloads" (optional copy) and "Delete".
+- Built-in player: play/pause, seek bar, +/-10 s (buttons or double-tap), mute, delete, landscape fullscreen.
+- Day/night theme toggle (first run follows the system), single header.
+- Cloudflare browser check: Grab opens the page in its WebView, then hands the browser session (cookies + user agent) to yt-dlp. Browser impersonation (curl_cffi) is enabled automatically only if the engine contains it; the bundled engine does not.
+- New adaptive app icon (with themed-icon layer).

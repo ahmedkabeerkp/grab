@@ -17,7 +17,8 @@ object Bus {
         val progress: Float = -1f,
         val text: String = "",
         val pageUrl: String? = null,
-        val mode: Int = 720
+        val mode: Int = 720,
+        val path: String? = null // finished file (library), for the "Play now" button
     )
 
     @Volatile
